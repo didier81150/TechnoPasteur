@@ -19,7 +19,7 @@ const CONFIG = {
 
     // 1. URL du CSV Google Sheets pour l'Annuaire Élèves
     GOOGLE_SHEET_ELEVES_CSV: "https://docs.google.com/spreadsheets/d/1OjjJLMQRKO-Lu_3Wzz0VKOgCXX3I_W2Sv51ah4GYfhI/export?format=csv",
-    ANNUAIRE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycby4z0H_5Mu9hdDeX6tBjp8ch3yMlKJ4uFpUVvsW57IhEacBzZ9MoiHmn8Ztb-Uw_qypqw/exec",
+    ANNUAIRE_WEB_APP_URL: "    ANNUAIRE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwk5PmfwnX3V3B_zReItqQuSYREDQFrdf84uBTXmVnQY0ZAUM-5UpGPn1RBZag_EM8gFg/exec",
 
     // 2. URL du CSV Google Sheets pour l'Annuaire Enseignants
     GOOGLE_SHEET_ENSEIGNANTS_CSV: "https://docs.google.com/spreadsheets/d/1cABpA_7xuv1AmTgubnh21MnaV7XuKhM_0OVwSBWqcqI/export?format=csv",
