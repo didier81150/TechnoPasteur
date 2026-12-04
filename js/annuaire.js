@@ -1,5 +1,5 @@
 // =====================================================
-// GESTION DE L'ANNUAIRE ÉLÈVES ET CONNEXION (version sécurisée)
+// GESTION DE L'ANNUAIRE ÉLÈVES ET CONNEXION (version sécurisée v2)
 // Les codes ne quittent plus Google Sheets : la vérification se fait côté Apps Script.
 // =====================================================
 
@@ -7,8 +7,8 @@ let annuaireEleves = [];      // conservé vide pour compatibilité
 let currentStudent = null;
 let classesDisponibles = [];
 let elevesParClasse = {};
+let dernierErreurAnnuaire = '';
 
-// Helper: Parse un texte CSV (utilisé par d'autres modules, ex. notes de stage)
 function parseCSV(text) {
     if (!text) return [];
     const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
@@ -71,20 +71,41 @@ function togglePasswordVisibility(inputId, btn) {
     }
 }
 
-// Appel sécurisé vers l'Apps Script de l'annuaire
-async function appelAnnuaire(payload) {
+// Appel vers l'Apps Script de l'annuaire, avec 3 essais et délai maximum de 20 secondes
+async function appelAnnuaire(payload, essais) {
+    essais = essais || 3;
+    if (typeof CONFIG === 'undefined') throw new Error("config.js ne se charge pas (fichier cassé)");
     const url = CONFIG.ANNUAIRE_WEB_APP_URL;
-    if (!url || url.indexOf('script.google.com') === -1) throw new Error('URL annuaire non configurée');
-    const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
-    });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    return await resp.json();
+    if (!url || url.indexOf('script.google.com') === -1) {
+        throw new Error("ANNUAIRE_WEB_APP_URL absente de config.js");
+    }
+    let derniere = null;
+    for (let i = 0; i < essais; i++) {
+        try {
+            const ctrl = new AbortController();
+            const minuteur = setTimeout(() => ctrl.abort(), 20000);
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(payload),
+                signal: ctrl.signal
+            });
+            clearTimeout(minuteur);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const texte = await resp.text();
+            try {
+                return JSON.parse(texte);
+            } catch (e) {
+                throw new Error("Google n'a pas répondu comme prévu (page de connexion ou d'erreur ?)");
+            }
+        } catch (e) {
+            derniere = e;
+            if (i < essais - 1) await new Promise(r => setTimeout(r, 1500));
+        }
+    }
+    throw derniere;
 }
 
-// Charge uniquement la liste des classes (aucun nom, aucun code)
 async function loadAnnuaire() {
     const btnLogin = document.getElementById('btnLogin');
     if (btnLogin) {
@@ -93,8 +114,9 @@ async function loadAnnuaire() {
     }
     try {
         const data = await appelAnnuaire({ action: 'getClasses' });
-        if (!data.ok) throw new Error('réponse invalide');
+        if (!data.ok) throw new Error('réponse refusée par le programme Google');
         classesDisponibles = data.classes || [];
+        dernierErreurAnnuaire = '';
         if (btnLogin) {
             btnLogin.disabled = false;
             btnLogin.textContent = '🟢 Se connecter et accéder aux activités';
@@ -102,6 +124,7 @@ async function loadAnnuaire() {
     } catch (err) {
         console.warn("⚠️ Annuaire indisponible :", err);
         classesDisponibles = [];
+        dernierErreurAnnuaire = (err && err.message) ? err.message : String(err);
         if (btnLogin) {
             btnLogin.disabled = false;
             btnLogin.textContent = '🔴 Annuaire indisponible (Vérifiez la connexion)';
@@ -109,7 +132,7 @@ async function loadAnnuaire() {
     }
 }
 
-function onNiveauChange() {
+async function onNiveauChange() {
     const niveau = document.getElementById('selectNiveau').value;
     const selectClasse = document.getElementById('selectClasse');
     const selectEleve = document.getElementById('selectEleve');
@@ -123,10 +146,17 @@ function onNiveauChange() {
         return;
     }
 
+    // Si la liste des classes n'a pas pu être chargée, on réessaie maintenant
+    if (classesDisponibles.length === 0) {
+        selectClasse.innerHTML = '<option value="">Chargement des classes...</option>';
+        selectClasse.disabled = true;
+        await loadAnnuaire();
+    }
+
     if (classesDisponibles.length === 0) {
         selectClasse.innerHTML = '<option value="">-- Annuaire indisponible (erreur réseau) --</option>';
         selectClasse.disabled = true;
-        showLoginError("❌ L'annuaire des élèves n'a pas pu être chargé. Veuillez vérifier votre connexion Internet.");
+        showLoginError("❌ L'annuaire n'a pas pu être chargé. Détail : " + (dernierErreurAnnuaire || 'inconnu'), 20000);
         return;
     }
 
@@ -157,7 +187,7 @@ async function onClasseChange() {
     try {
         if (!elevesParClasse[classe]) {
             const data = await appelAnnuaire({ action: 'getNames', classe: classe });
-            if (!data.ok) throw new Error('réponse invalide');
+            if (!data.ok) throw new Error('réponse refusée par le programme Google');
             elevesParClasse[classe] = data.eleves || [];
         }
         selectEleve.innerHTML = '<option value="">-- Choisir votre nom & prénom --</option>';
@@ -170,7 +200,7 @@ async function onClasseChange() {
         selectEleve.disabled = false;
     } catch (err) {
         selectEleve.innerHTML = '<option value="">-- Erreur de chargement --</option>';
-        showLoginError("❌ Impossible de charger la liste des élèves. Réessayez.");
+        showLoginError("❌ Impossible de charger la liste des élèves. Détail : " + ((err && err.message) || 'inconnu'), 20000);
     }
 }
 
@@ -230,7 +260,7 @@ async function handleLogin(event) {
         }
     } catch (err) {
         console.warn("Erreur requête connexion :", err);
-        showLoginError("❌ Erreur de connexion. Veuillez réessayer.");
+        showLoginError("❌ Erreur de connexion. Détail : " + ((err && err.message) || 'inconnu'), 15000);
     } finally {
         if (btnLogin) {
             btnLogin.disabled = false;
@@ -269,12 +299,12 @@ async function logStudentConnection(eleve) {
     }
 }
 
-function showLoginError(message) {
+function showLoginError(message, duree) {
     const errorDiv = document.getElementById('loginError');
     if (!errorDiv) return;
     errorDiv.textContent = message;
     errorDiv.classList.add('active');
-    setTimeout(() => errorDiv.classList.remove('active'), 4000);
+    setTimeout(() => errorDiv.classList.remove('active'), duree || 4000);
 }
 
 function logout() {
