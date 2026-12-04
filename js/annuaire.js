@@ -1,56 +1,47 @@
 // =====================================================
-// GESTION DE L'ANNUAIRE ÉLÈVES ET CONNEXION
+// GESTION DE L'ANNUAIRE ÉLÈVES ET CONNEXION (version sécurisée)
+// Les codes ne quittent plus Google Sheets : la vérification se fait côté Apps Script.
 // =====================================================
 
-let annuaireEleves = [];
+let annuaireEleves = [];      // conservé vide pour compatibilité
 let currentStudent = null;
+let classesDisponibles = [];
+let elevesParClasse = {};
 
-// Helper: Parse un texte CSV (séparateur virgule ou point-virgule)
+// Helper: Parse un texte CSV (utilisé par d'autres modules, ex. notes de stage)
 function parseCSV(text) {
     if (!text) return [];
     const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
     if (lines.length < 2) return [];
-
     const headerLine = lines[0];
     const delimiter = headerLine.includes(';') ? ';' : ',';
-
     const parseLine = (line) => {
         const result = [];
         let cur = '';
         let inQuotes = false;
         for (let i = 0; i < line.length; i++) {
             const char = line[i];
-            if (char === '"') {
-                inQuotes = !inQuotes;
-            } else if (char === delimiter && !inQuotes) {
-                result.push(cur.trim());
-                cur = '';
-            } else {
-                cur += char;
-            }
+            if (char === '"') { inQuotes = !inQuotes; }
+            else if (char === delimiter && !inQuotes) { result.push(cur.trim()); cur = ''; }
+            else { cur += char; }
         }
         result.push(cur.trim());
         return result.map(s => s.replace(/^"|"$/g, '').trim());
     };
-
     const headers = parseLine(lines[0]).map(h =>
         h.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "")
     );
-
     const records = [];
     for (let i = 1; i < lines.length; i++) {
         const values = parseLine(lines[i]);
         if (values.length === 0) continue;
         const row = {};
-        headers.forEach((h, index) => {
-            row[h] = values[index] || '';
-        });
+        headers.forEach((h, index) => { row[h] = values[index] || ''; });
         records.push(row);
     }
     return records;
 }
 
-// Normalise les libellés de niveau (ex: 5ème, 5eme, 5 -> 5eme)
 function normalizeNiveau(raw) {
     if (!raw) return '';
     const str = raw.toString().toLowerCase().trim();
@@ -60,7 +51,14 @@ function normalizeNiveau(raw) {
     return str;
 }
 
-// Bascule d'affichage du mot de passe
+function niveauDepuisClasse(classe) {
+    const c = String(classe || '').trim().charAt(0);
+    if (c === '5') return '5eme';
+    if (c === '4') return '4eme';
+    if (c === '3') return '3eme';
+    return '';
+}
+
 function togglePasswordVisibility(inputId, btn) {
     const input = document.getElementById(inputId);
     if (!input) return;
@@ -73,64 +71,44 @@ function togglePasswordVisibility(inputId, btn) {
     }
 }
 
-// Charge la liste des élèves depuis Google Sheets CSV (ou backend / démo)
+// Appel sécurisé vers l'Apps Script de l'annuaire
+async function appelAnnuaire(payload) {
+    const url = CONFIG.ANNUAIRE_WEB_APP_URL;
+    if (!url || url.indexOf('script.google.com') === -1) throw new Error('URL annuaire non configurée');
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return await resp.json();
+}
+
+// Charge uniquement la liste des classes (aucun nom, aucun code)
 async function loadAnnuaire() {
     const btnLogin = document.getElementById('btnLogin');
     if (btnLogin) {
         btnLogin.disabled = true;
-        btnLogin.textContent = "Chargement de l'annuaire...";
+        btnLogin.textContent = "Chargement...";
     }
-
-    // 1. Essai depuis le CSV Google Sheets si configuré
-    if (CONFIG.GOOGLE_SHEET_ELEVES_CSV && CONFIG.GOOGLE_SHEET_ELEVES_CSV.trim() !== '') {
-        try {
-            const response = await fetch(CONFIG.GOOGLE_SHEET_ELEVES_CSV);
-            if (response.ok) {
-                const csvText = await response.text();
-                const rows = parseCSV(csvText);
-                annuaireEleves = rows.map((r, index) => {
-                    const rawClass = (r.classe || r.class || '').toString().trim();
-                    let level = normalizeNiveau(r.niveau || r.level);
-                    if (!level && rawClass) {
-                        if (rawClass.startsWith('5')) level = '5eme';
-                        else if (rawClass.startsWith('4')) level = '4eme';
-                        else if (rawClass.startsWith('3')) level = '3eme';
-                    }
-                    return {
-                        id: r.id || String(index + 1),
-                        niveau: level,
-                        classe: rawClass,
-                        nom: (r.nom || r.lastname || '').toUpperCase(),
-                        prenom: r.prenom || r.firstname || '',
-                        motDePasse: r.codesecret || r.code_secret || r.motdepasse || r.password || r.code || '',
-                        ppa: (r.ppa || '').toLowerCase() === 'true' || (r.ppa || '').toLowerCase() === 'oui',
-                        pap: (r.pap || '').toLowerCase() === 'true' || (r.pap || '').toLowerCase() === 'oui'
-                    };
-                }).filter(e => e.niveau && e.classe && e.nom);
-
-                console.log(`✅ ${annuaireEleves.length} élèves chargés depuis Google Sheets CSV.`);
-                if (btnLogin) {
-                    btnLogin.disabled = false;
-                    btnLogin.textContent = '🟢 Se connecter et accéder aux activités';
-                }
-                return;
-            }
-        } catch (err) {
-            console.warn("⚠️ Échec du chargement depuis Google Sheets CSV, tentative backend / démo...", err);
+    try {
+        const data = await appelAnnuaire({ action: 'getClasses' });
+        if (!data.ok) throw new Error('réponse invalide');
+        classesDisponibles = data.classes || [];
+        if (btnLogin) {
+            btnLogin.disabled = false;
+            btnLogin.textContent = '🟢 Se connecter et accéder aux activités';
         }
-    }
-
-    // 2. Traitement d'erreur si l'annuaire n'est pas accessible
-    console.warn("⚠️ Google Sheets CSV non disponible.");
-    annuaireEleves = [];
-
-    if (btnLogin) {
-        btnLogin.disabled = false;
-        btnLogin.textContent = '🔴 Annuaire indisponible (Vérifiez la connexion)';
+    } catch (err) {
+        console.warn("⚠️ Annuaire indisponible :", err);
+        classesDisponibles = [];
+        if (btnLogin) {
+            btnLogin.disabled = false;
+            btnLogin.textContent = '🔴 Annuaire indisponible (Vérifiez la connexion)';
+        }
     }
 }
 
-// Remplissage en cascade (Niveau -> Classe -> Élève)
 function onNiveauChange() {
     const niveau = document.getElementById('selectNiveau').value;
     const selectClasse = document.getElementById('selectClasse');
@@ -145,14 +123,14 @@ function onNiveauChange() {
         return;
     }
 
-    if (annuaireEleves.length === 0) {
+    if (classesDisponibles.length === 0) {
         selectClasse.innerHTML = '<option value="">-- Annuaire indisponible (erreur réseau) --</option>';
         selectClasse.disabled = true;
         showLoginError("❌ L'annuaire des élèves n'a pas pu être chargé. Veuillez vérifier votre connexion Internet.");
         return;
     }
 
-    const classes = [...new Set(annuaireEleves.filter(e => e.niveau === niveau).map(e => e.classe))].sort();
+    const classes = classesDisponibles.filter(c => niveauDepuisClasse(c) === niveau).sort();
     selectClasse.innerHTML = '<option value="">-- Choisir la classe --</option>';
     classes.forEach(cls => {
         const option = document.createElement('option');
@@ -163,8 +141,7 @@ function onNiveauChange() {
     selectClasse.disabled = false;
 }
 
-function onClasseChange() {
-    const niveau = document.getElementById('selectNiveau').value;
+async function onClasseChange() {
     const classe = document.getElementById('selectClasse').value;
     const selectEleve = document.getElementById('selectEleve');
 
@@ -174,27 +151,39 @@ function onClasseChange() {
         return;
     }
 
-    const eleves = annuaireEleves.filter(e => e.niveau === niveau && e.classe === classe).sort((a, b) => a.nom.localeCompare(b.nom));
-    selectEleve.innerHTML = '<option value="">-- Choisir votre nom & prénom --</option>';
-    eleves.forEach(e => {
-        const option = document.createElement('option');
-        option.value = `${e.nom}___${e.prenom}`;
-        option.textContent = `${e.nom} ${e.prenom}`;
-        selectEleve.appendChild(option);
-    });
-    selectEleve.disabled = false;
+    selectEleve.innerHTML = '<option value="">Chargement...</option>';
+    selectEleve.disabled = true;
+
+    try {
+        if (!elevesParClasse[classe]) {
+            const data = await appelAnnuaire({ action: 'getNames', classe: classe });
+            if (!data.ok) throw new Error('réponse invalide');
+            elevesParClasse[classe] = data.eleves || [];
+        }
+        selectEleve.innerHTML = '<option value="">-- Choisir votre nom & prénom --</option>';
+        elevesParClasse[classe].forEach(e => {
+            const option = document.createElement('option');
+            option.value = String(e.id);
+            option.textContent = e.nom;
+            selectEleve.appendChild(option);
+        });
+        selectEleve.disabled = false;
+    } catch (err) {
+        selectEleve.innerHTML = '<option value="">-- Erreur de chargement --</option>';
+        showLoginError("❌ Impossible de charger la liste des élèves. Réessayez.");
+    }
 }
 
-// Connexion de l'élève
+// Connexion de l'élève : le code est vérifié côté Google, jamais dans le navigateur
 async function handleLogin(event) {
     if (event) event.preventDefault();
 
     const niveau = document.getElementById('selectNiveau').value;
     const classe = document.getElementById('selectClasse').value;
-    const eleveVal = document.getElementById('selectEleve').value;
+    const eleveId = document.getElementById('selectEleve').value;
     const codeSecret = document.getElementById('codeSecret').value.trim();
 
-    if (!niveau || !classe || !eleveVal) {
+    if (!niveau || !classe || !eleveId) {
         showLoginError('⚠️ Veuillez renseigner le niveau, la classe et votre nom.');
         return;
     }
@@ -203,8 +192,6 @@ async function handleLogin(event) {
         return;
     }
 
-    const [nom, prenom] = eleveVal.split('___');
-
     const btnLogin = document.getElementById('btnLogin');
     if (btnLogin) {
         btnLogin.disabled = true;
@@ -212,42 +199,35 @@ async function handleLogin(event) {
     }
 
     try {
-        const eleve = annuaireEleves.find(e =>
-            e.niveau === niveau &&
-            e.classe === classe &&
-            e.nom.toUpperCase() === nom.toUpperCase() &&
-            e.prenom.toUpperCase() === prenom.toUpperCase()
-        );
+        const data = await appelAnnuaire({ action: 'login', id: eleveId, code: codeSecret });
 
-        if (eleve) {
-            // Vérification mot de passe
-            const expectedPassword = (eleve.motDePasse || '').trim();
-            const inputPassword = codeSecret.trim();
+        if (data.ok) {
+            currentStudent = {
+                id: String(eleveId),
+                niveau: niveauDepuisClasse(data.classe),
+                classe: String(data.classe),
+                nom: String(data.nom || '').toUpperCase(),
+                prenom: String(data.prenom || ''),
+                motDePasse: '',
+                ppa: Boolean(data.ppa),
+                pap: false
+            };
+            try { localStorage.setItem("currentStudent", JSON.stringify(currentStudent)); } catch (e) {}
 
-            const normInput = inputPassword.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-            const normExpected = expectedPassword.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+            logStudentConnection(currentStudent);
 
-            if (expectedPassword && (inputPassword.toUpperCase() === expectedPassword.toUpperCase() || normInput === normExpected)) {
-                currentStudent = eleve;
-                try {
-                    localStorage.setItem("currentStudent", JSON.stringify(currentStudent));
-                } catch(e) {}
-
-                // Envoi asynchrone non-bloquant des logs de connexion vers le Google Sheet dédié
-                logStudentConnection(eleve);
-
-                if (typeof fetchRemoteUnlocks === 'function') {
-                    await fetchRemoteUnlocks();
-                }
-                showDashboard(eleve.niveau);
-                return;
-            } else {
-                showLoginError('❌ Mot de passe incorrect.');
-                return;
+            if (typeof fetchRemoteUnlocks === 'function') {
+                await fetchRemoteUnlocks();
             }
+            showDashboard(currentStudent.niveau);
+            return;
         }
 
-        showLoginError('❌ Élève non trouvé ou mot de passe incorrect.');
+        if (data.raison === 'bloque') {
+            showLoginError('⏳ Trop d\'essais. Attends 5 minutes avant de réessayer.');
+        } else {
+            showLoginError('❌ Mot de passe incorrect.');
+        }
     } catch (err) {
         console.warn("Erreur requête connexion :", err);
         showLoginError("❌ Erreur de connexion. Veuillez réessayer.");
@@ -259,14 +239,12 @@ async function handleLogin(event) {
     }
 }
 
-// Enregistrement asynchrone et non-bloquant de la connexion élève vers Google Sheets
 async function logStudentConnection(eleve) {
     if (!eleve) return;
     try {
         const now = new Date();
         const dateFr = now.toLocaleDateString('fr-FR');
         const heureFr = now.toLocaleTimeString('fr-FR');
-
         const payload = {
             type: 'CONNEXION_ELEVE',
             nom: (eleve.nom || '').trim(),
@@ -280,16 +258,13 @@ async function logStudentConnection(eleve) {
             Prenom: (eleve.prenom || '').trim(),
             Classe: (eleve.classe || '').trim()
         };
-
         const targetUrl = (CONFIG.LOG_CONNEXIONS_WEB_APP_URL && CONFIG.LOG_CONNEXIONS_WEB_APP_URL.trim() !== '')
             ? CONFIG.LOG_CONNEXIONS_WEB_APP_URL
             : CONFIG.GOOGLE_APPS_SCRIPT_URL;
-
         if (typeof sendDataToGoogleAppsScript === 'function') {
             await sendDataToGoogleAppsScript(payload, targetUrl);
         }
     } catch (e) {
-        // Journalisation silencieuse pour ne jamais bloquer l'élève
         console.warn("⚠️ Échec d'envoi du log de connexion élève :", e);
     }
 }
