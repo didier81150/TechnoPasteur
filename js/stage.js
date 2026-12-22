@@ -25,7 +25,7 @@ const STAGE_DOCUMENTS = [
         titre: "Barème Rapport de Stage",
         description: "Grille de critères et barème officiel de notation.",
         icon: "📊",
-        url: "https://drive.google.com/file/d/1K0gM5uCMnWDEsnAFRVsOF5VbmUGS0v63/view?usp=drive_link"
+        url: "https://drive.google.com/file/d/1Mb17b0JrcEeeRiPYugbanwHqxHQnZROP"
     }
 ];
 
